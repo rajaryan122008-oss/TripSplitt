@@ -28,12 +28,29 @@ type SqliteInputValue = string | number | bigint | Uint8Array | null;
 
 export type StorageMode = 'postgres' | 'sqlite-disk' | 'sqlite-ephemeral';
 
-const POSTGRES_CONNECTION_STRING = (
-  process.env.DATABASE_URL ||
-  process.env.POSTGRES_URL ||
-  process.env.POSTGRES_PRISMA_URL ||
-  ''
-).trim();
+function resolvePostgresConnectionString(): string {
+  const directCandidates = [
+    process.env.DATABASE_URL,
+    process.env.POSTGRES_URL,
+    process.env.POSTGRES_PRISMA_URL,
+    process.env.DATABASE_URL_UNPOOLED,
+    process.env.POSTGRES_URL_NON_POOLING,
+    process.env.NEON_DATABASE_URL,
+  ];
+  for (const val of directCandidates) {
+    const trimmed = String(val || '').trim();
+    if (/^postgres(ql)?:\/\//i.test(trimmed)) return trimmed;
+  }
+  for (const [key, val] of Object.entries(process.env)) {
+    if (/(^|_)(DATABASE_URL|POSTGRES_URL|POSTGRES_PRISMA_URL)$/i.test(key)) {
+      const trimmed = String(val || '').trim();
+      if (/^postgres(ql)?:\/\//i.test(trimmed)) return trimmed;
+    }
+  }
+  return '';
+}
+
+const POSTGRES_CONNECTION_STRING = resolvePostgresConnectionString();
 
 const IS_POSTGRES = /^postgres(ql)?:\/\//i.test(POSTGRES_CONNECTION_STRING);
 const IS_VERCEL = process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
@@ -115,6 +132,10 @@ function shouldUsePgSsl(connectionString: string): boolean | { rejectUnauthorize
 async function initBackend(): Promise<void> {
   if (IS_POSTGRES) {
     const pgMod = await import('pg');
+    const pgTypes = pgMod.types || pgMod.default?.types;
+    if (pgTypes && typeof pgTypes.setTypeParser === 'function') {
+      pgTypes.setTypeParser(20, (val: string) => Number(val));
+    }
     const PoolCtor = pgMod.Pool || pgMod.default?.Pool;
     pgPool = new PoolCtor({
       connectionString: POSTGRES_CONNECTION_STRING,
