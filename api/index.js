@@ -1,11 +1,11 @@
 import "dotenv/config";
-import express from "express";
-import crypto from "node:crypto";
-import os from "node:os";
-import { GoogleGenAI, Type } from "@google/genai";
+import express, { Router } from "express";
 import { AsyncLocalStorage } from "node:async_hooks";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { GoogleGenAI, Type } from "@google/genai";
+import os from "node:os";
 // src/shared/finance.ts
 var MAX_AMOUNT_MAJOR = 1e9;
 var CURRENCY_META = {
@@ -1772,204 +1772,7 @@ async function ensureDemoContactsBackfilled() {
 		await seedDemoPollsForTrip("trip_raj_demo");
 	});
 }
-// server/travelIntelligence.ts
-var WIKI_USER_AGENT = "TripSplit/1.0 (https://tripsplit.app; mailto:support@tripsplit.app)";
-var IMAGE_CACHE_TTL_MS = 12096e5;
-var FALLBACK_CACHE_TTL_MS = 72e5;
-var GUIDE_CACHE_TTL_MS = 6048e5;
-var inFlightImages = /* @__PURE__ */ new Map();
-var GuideGenerationError = class extends Error {
-	constructor(message, status = 503) {
-		super(message);
-		this.status = status;
-	}
-};
-async function safeFetchJson(url, timeoutMs = 6500) {
-	try {
-		const res = await fetch(url, {
-			headers: {
-				"User-Agent": WIKI_USER_AGENT,
-				Accept: "application/json"
-			},
-			signal: AbortSignal.timeout(timeoutMs)
-		});
-		if (!res.ok) return null;
-		if (!(res.headers.get("content-type") || "").includes("json")) return null;
-		return await res.json();
-	} catch {
-		return null;
-	}
-}
-function isCleanPhotoUrl(url, title = "") {
-	if (!url || !url.startsWith("https://")) return false;
-	if (!/\.(jpe?g|webp)(\?|$)/i.test(url)) return false;
-	const hay = `${url} ${title}`.toLowerCase();
-	return !/(svg|map_of|in_indonesia|locator|flag_of|coat_of_arms|emblem|diagram|collage|montage|blank|bombing|memorial|funeral|accident|war_of|mugshot|pagebanner|wikivoyage_banner)/.test(hay);
-}
-function buildSearchCandidates(raw) {
-	const cleaned = String(raw || "").trim();
-	if (!cleaned) return [];
-	const primaryToken = cleaned.split(/[,(|/]/)[0]?.trim() || cleaned;
-	return Array.from(new Set([cleaned, primaryToken].filter(Boolean)));
-}
-async function lookupWikivoyageImage(query) {
-	const exactJson = await safeFetchJson(`https://en.wikivoyage.org/w/api.php?action=query&format=json&redirects=1&titles=${encodeURIComponent(query)}&prop=pageimages&piprop=thumbnail|name&pithumbsize=1200`);
-	const exactPages = Object.values(exactJson?.query?.pages || {});
-	for (const p of exactPages) {
-		const src = String(p.thumbnail?.source || "");
-		const pageImg = String(p.pageimage || "");
-		if (isCleanPhotoUrl(src, `${p.title || ""} ${pageImg}`)) return {
-			imageUrl: src,
-			title: String(p.title || query)
-		};
-	}
-	const searchJson = await safeFetchJson(`https://en.wikivoyage.org/w/api.php?action=query&format=json&generator=search&gsrsearch=${encodeURIComponent(query)}&gsrlimit=4&prop=pageimages&piprop=thumbnail|name&pithumbsize=1200`);
-	const searchPages = Object.values(searchJson?.query?.pages || {}).sort((a, b) => Number(a.index || 99) - Number(b.index || 99));
-	for (const p of searchPages) {
-		const src = String(p.thumbnail?.source || "");
-		const pageImg = String(p.pageimage || "");
-		if (isCleanPhotoUrl(src, `${p.title || ""} ${pageImg}`)) return {
-			imageUrl: src,
-			title: String(p.title || query)
-		};
-	}
-	return null;
-}
-async function lookupWikipediaImage(query, preferTourism = true) {
-	const exactJson = await safeFetchJson(`https://en.wikipedia.org/w/api.php?action=query&format=json&redirects=1&titles=${encodeURIComponent(query)}&prop=pageimages&piprop=thumbnail|name&pithumbsize=1200`);
-	const exactPages = Object.values(exactJson?.query?.pages || {});
-	for (const p of exactPages) {
-		const src = String(p.thumbnail?.source || "");
-		const pageImg = String(p.pageimage || "");
-		if (isCleanPhotoUrl(src, `${p.title || ""} ${pageImg}`)) return {
-			imageUrl: src,
-			title: String(p.title || query)
-		};
-	}
-	const searchTerm = preferTourism ? `${query} landmark OR tourism` : query;
-	const searchJson = await safeFetchJson(`https://en.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrsearch=${encodeURIComponent(searchTerm)}&gsrlimit=4&prop=pageimages&piprop=thumbnail|name&pithumbsize=1200`);
-	const searchPages = Object.values(searchJson?.query?.pages || {}).sort((a, b) => Number(a.index || 99) - Number(b.index || 99));
-	for (const p of searchPages) {
-		const src = String(p.thumbnail?.source || "");
-		const pageImg = String(p.pageimage || "");
-		if (isCleanPhotoUrl(src, `${p.title || ""} ${pageImg}`)) return {
-			imageUrl: src,
-			title: String(p.title || query)
-		};
-	}
-	return null;
-}
-async function lookupCommonsImage(query, width = 1200) {
-	const json = await safeFetchJson(`https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(`${query} filetype:bitmap`)}&gsrlimit=5&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=${width}`);
-	const files = Object.values(json?.query?.pages || {}).sort((a, b) => Number(a.index || 99) - Number(b.index || 99));
-	for (const f of files) {
-		const info = f.imageinfo?.[0];
-		const thumb = String(info?.thumburl || info?.url || "");
-		const mime = String(info?.mime || "");
-		const title = String(f.title || query);
-		if (/^image\/(jpeg|webp)$/i.test(mime) && isCleanPhotoUrl(thumb, title)) return {
-			imageUrl: thumb,
-			title,
-			attribution: `Wikimedia Commons (${String(info?.extmetadata?.LicenseShortName?.value || "Wikimedia Commons").replace(/<[^>]+>/g, "")})`
-		};
-	}
-	return null;
-}
-async function resolveDestinationImage(rawDestination, options = {}) {
-	const destination = String(rawDestination || "").trim();
-	if (!destination) return {
-		destination: "",
-		imageUrl: "",
-		altText: "Travel destination scenery",
-		attribution: "",
-		source: "fallback",
-		cached: false
-	};
-	const cached = await getCachedDestinationImage(destination);
-	if (cached) {
-		const ageMs = Date.now() - Date.parse(cached.fetchedAt);
-		const ttl = cached.source === "fallback" ? FALLBACK_CACHE_TTL_MS : IMAGE_CACHE_TTL_MS;
-		if (Number.isFinite(ageMs) && ageMs < ttl) return {
-			destination: cached.destinationLabel,
-			imageUrl: cached.imageUrl,
-			altText: cached.altText,
-			attribution: cached.attribution,
-			source: cached.source || "fallback",
-			cached: true
-		};
-	}
-	if (options.allowNetwork === false || process.env.TRIPSPLIT_OFFLINE_TESTS === "1") return {
-		destination,
-		imageUrl: "",
-		altText: `${destination} travel vista`,
-		attribution: "",
-		source: "fallback",
-		cached: false
-	};
-	const inflightKey = destination.toLowerCase();
-	const existingPromise = inFlightImages.get(inflightKey);
-	if (existingPromise) return existingPromise;
-	const task = (async () => {
-		const candidates = buildSearchCandidates(destination);
-		for (const q of candidates) {
-			const voy = await lookupWikivoyageImage(q);
-			if (voy) {
-				const entry = {
-					destination,
-					imageUrl: voy.imageUrl,
-					altText: `${destination} — ${voy.title}`,
-					attribution: "Wikivoyage / Wikimedia Commons",
-					source: "wikivoyage",
-					cached: false
-				};
-				await setCachedDestinationImage(entry);
-				return entry;
-			}
-			const wp = await lookupWikipediaImage(q, true);
-			if (wp) {
-				const entry = {
-					destination,
-					imageUrl: wp.imageUrl,
-					altText: `${destination} — ${wp.title}`,
-					attribution: "Wikipedia / Wikimedia Commons",
-					source: "wikipedia",
-					cached: false
-				};
-				await setCachedDestinationImage(entry);
-				return entry;
-			}
-			const cm = await lookupCommonsImage(`${q} scenic landmark`, 1200);
-			if (cm) {
-				const entry = {
-					destination,
-					imageUrl: cm.imageUrl,
-					altText: `${destination} photograph`,
-					attribution: cm.attribution,
-					source: "commons",
-					cached: false
-				};
-				await setCachedDestinationImage(entry);
-				return entry;
-			}
-		}
-		const fallback = {
-			destination,
-			imageUrl: "",
-			altText: `${destination} travel destination`,
-			attribution: "",
-			source: "fallback",
-			cached: false
-		};
-		await setCachedDestinationImage(fallback);
-		return fallback;
-	})();
-	inFlightImages.set(inflightKey, task);
-	try {
-		return await task;
-	} finally {
-		inFlightImages.delete(inflightKey);
-	}
-}
+// server/data/curatedGuides.ts
 var CURATED_DESTINATION_GUIDES = {
 	jaipur: {
 		estimatedTravelTime: "4.5 to 5.5 hours by train from Delhi",
@@ -2876,6 +2679,204 @@ var CURATED_DESTINATION_GUIDES = {
 		}
 	}
 };
+// server/travelIntelligence.ts
+var WIKI_USER_AGENT = "TripSplit/1.0 (https://tripsplit.app; mailto:support@tripsplit.app)";
+var IMAGE_CACHE_TTL_MS = 12096e5;
+var FALLBACK_CACHE_TTL_MS = 72e5;
+var GUIDE_CACHE_TTL_MS = 6048e5;
+var inFlightImages = /* @__PURE__ */ new Map();
+var GuideGenerationError = class extends Error {
+	constructor(message, status = 503) {
+		super(message);
+		this.status = status;
+	}
+};
+async function safeFetchJson(url, timeoutMs = 6500) {
+	try {
+		const res = await fetch(url, {
+			headers: {
+				"User-Agent": WIKI_USER_AGENT,
+				Accept: "application/json"
+			},
+			signal: AbortSignal.timeout(timeoutMs)
+		});
+		if (!res.ok) return null;
+		if (!(res.headers.get("content-type") || "").includes("json")) return null;
+		return await res.json();
+	} catch {
+		return null;
+	}
+}
+function isCleanPhotoUrl(url, title = "") {
+	if (!url || !url.startsWith("https://")) return false;
+	if (!/\.(jpe?g|webp)(\?|$)/i.test(url)) return false;
+	const hay = `${url} ${title}`.toLowerCase();
+	return !/(svg|map_of|in_indonesia|locator|flag_of|coat_of_arms|emblem|diagram|collage|montage|blank|bombing|memorial|funeral|accident|war_of|mugshot|pagebanner|wikivoyage_banner)/.test(hay);
+}
+function buildSearchCandidates(raw) {
+	const cleaned = String(raw || "").trim();
+	if (!cleaned) return [];
+	const primaryToken = cleaned.split(/[,(|/]/)[0]?.trim() || cleaned;
+	return Array.from(new Set([cleaned, primaryToken].filter(Boolean)));
+}
+async function lookupWikivoyageImage(query) {
+	const exactJson = await safeFetchJson(`https://en.wikivoyage.org/w/api.php?action=query&format=json&redirects=1&titles=${encodeURIComponent(query)}&prop=pageimages&piprop=thumbnail|name&pithumbsize=1200`);
+	const exactPages = Object.values(exactJson?.query?.pages || {});
+	for (const p of exactPages) {
+		const src = String(p.thumbnail?.source || "");
+		const pageImg = String(p.pageimage || "");
+		if (isCleanPhotoUrl(src, `${p.title || ""} ${pageImg}`)) return {
+			imageUrl: src,
+			title: String(p.title || query)
+		};
+	}
+	const searchJson = await safeFetchJson(`https://en.wikivoyage.org/w/api.php?action=query&format=json&generator=search&gsrsearch=${encodeURIComponent(query)}&gsrlimit=4&prop=pageimages&piprop=thumbnail|name&pithumbsize=1200`);
+	const searchPages = Object.values(searchJson?.query?.pages || {}).sort((a, b) => Number(a.index || 99) - Number(b.index || 99));
+	for (const p of searchPages) {
+		const src = String(p.thumbnail?.source || "");
+		const pageImg = String(p.pageimage || "");
+		if (isCleanPhotoUrl(src, `${p.title || ""} ${pageImg}`)) return {
+			imageUrl: src,
+			title: String(p.title || query)
+		};
+	}
+	return null;
+}
+async function lookupWikipediaImage(query, preferTourism = true) {
+	const exactJson = await safeFetchJson(`https://en.wikipedia.org/w/api.php?action=query&format=json&redirects=1&titles=${encodeURIComponent(query)}&prop=pageimages&piprop=thumbnail|name&pithumbsize=1200`);
+	const exactPages = Object.values(exactJson?.query?.pages || {});
+	for (const p of exactPages) {
+		const src = String(p.thumbnail?.source || "");
+		const pageImg = String(p.pageimage || "");
+		if (isCleanPhotoUrl(src, `${p.title || ""} ${pageImg}`)) return {
+			imageUrl: src,
+			title: String(p.title || query)
+		};
+	}
+	const searchTerm = preferTourism ? `${query} landmark OR tourism` : query;
+	const searchJson = await safeFetchJson(`https://en.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrsearch=${encodeURIComponent(searchTerm)}&gsrlimit=4&prop=pageimages&piprop=thumbnail|name&pithumbsize=1200`);
+	const searchPages = Object.values(searchJson?.query?.pages || {}).sort((a, b) => Number(a.index || 99) - Number(b.index || 99));
+	for (const p of searchPages) {
+		const src = String(p.thumbnail?.source || "");
+		const pageImg = String(p.pageimage || "");
+		if (isCleanPhotoUrl(src, `${p.title || ""} ${pageImg}`)) return {
+			imageUrl: src,
+			title: String(p.title || query)
+		};
+	}
+	return null;
+}
+async function lookupCommonsImage(query, width = 1200) {
+	const json = await safeFetchJson(`https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(`${query} filetype:bitmap`)}&gsrlimit=5&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=${width}`);
+	const files = Object.values(json?.query?.pages || {}).sort((a, b) => Number(a.index || 99) - Number(b.index || 99));
+	for (const f of files) {
+		const info = f.imageinfo?.[0];
+		const thumb = String(info?.thumburl || info?.url || "");
+		const mime = String(info?.mime || "");
+		const title = String(f.title || query);
+		if (/^image\/(jpeg|webp)$/i.test(mime) && isCleanPhotoUrl(thumb, title)) return {
+			imageUrl: thumb,
+			title,
+			attribution: `Wikimedia Commons (${String(info?.extmetadata?.LicenseShortName?.value || "Wikimedia Commons").replace(/<[^>]+>/g, "")})`
+		};
+	}
+	return null;
+}
+async function resolveDestinationImage(rawDestination, options = {}) {
+	const destination = String(rawDestination || "").trim();
+	if (!destination) return {
+		destination: "",
+		imageUrl: "",
+		altText: "Travel destination scenery",
+		attribution: "",
+		source: "fallback",
+		cached: false
+	};
+	const cached = await getCachedDestinationImage(destination);
+	if (cached) {
+		const ageMs = Date.now() - Date.parse(cached.fetchedAt);
+		const ttl = cached.source === "fallback" ? FALLBACK_CACHE_TTL_MS : IMAGE_CACHE_TTL_MS;
+		if (Number.isFinite(ageMs) && ageMs < ttl) return {
+			destination: cached.destinationLabel,
+			imageUrl: cached.imageUrl,
+			altText: cached.altText,
+			attribution: cached.attribution,
+			source: cached.source || "fallback",
+			cached: true
+		};
+	}
+	if (options.allowNetwork === false || process.env.TRIPSPLIT_OFFLINE_TESTS === "1") return {
+		destination,
+		imageUrl: "",
+		altText: `${destination} travel vista`,
+		attribution: "",
+		source: "fallback",
+		cached: false
+	};
+	const inflightKey = destination.toLowerCase();
+	const existingPromise = inFlightImages.get(inflightKey);
+	if (existingPromise) return existingPromise;
+	const task = (async () => {
+		const candidates = buildSearchCandidates(destination);
+		for (const q of candidates) {
+			const voy = await lookupWikivoyageImage(q);
+			if (voy) {
+				const entry = {
+					destination,
+					imageUrl: voy.imageUrl,
+					altText: `${destination} — ${voy.title}`,
+					attribution: "Wikivoyage / Wikimedia Commons",
+					source: "wikivoyage",
+					cached: false
+				};
+				await setCachedDestinationImage(entry);
+				return entry;
+			}
+			const wp = await lookupWikipediaImage(q, true);
+			if (wp) {
+				const entry = {
+					destination,
+					imageUrl: wp.imageUrl,
+					altText: `${destination} — ${wp.title}`,
+					attribution: "Wikipedia / Wikimedia Commons",
+					source: "wikipedia",
+					cached: false
+				};
+				await setCachedDestinationImage(entry);
+				return entry;
+			}
+			const cm = await lookupCommonsImage(`${q} scenic landmark`, 1200);
+			if (cm) {
+				const entry = {
+					destination,
+					imageUrl: cm.imageUrl,
+					altText: `${destination} photograph`,
+					attribution: cm.attribution,
+					source: "commons",
+					cached: false
+				};
+				await setCachedDestinationImage(entry);
+				return entry;
+			}
+		}
+		const fallback = {
+			destination,
+			imageUrl: "",
+			altText: `${destination} travel destination`,
+			attribution: "",
+			source: "fallback",
+			cached: false
+		};
+		await setCachedDestinationImage(fallback);
+		return fallback;
+	})();
+	inFlightImages.set(inflightKey, task);
+	try {
+		return await task;
+	} finally {
+		inFlightImages.delete(inflightKey);
+	}
+}
 var WIKIVOYAGE_SECTIONS_CACHE = /* @__PURE__ */ new Map();
 function stripWikiMarkup(raw) {
 	return String(raw || "").replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, "$1").replace(/'''?/g, "").replace(/<ref[^>]*>.*?<\/ref>/gs, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
@@ -3290,7 +3291,7 @@ var GUIDE_RESPONSE_SCHEMA = {
 };
 function sanitizeItems(raw, max = 4) {
 	if (!Array.isArray(raw)) return [];
-	return raw.filter((x) => x && typeof x === "object" && typeof x.name === "string").slice(0, max).map((x) => {
+	return raw.filter((x) => Boolean(x) && typeof x === "object" && typeof x.name === "string").slice(0, max).map((x) => {
 		const name = String(x.name || "").trim().slice(0, 100);
 		const desc = String(x.description || "").trim().slice(0, 120) || name;
 		return {
@@ -3431,7 +3432,7 @@ Return ONLY a valid JSON object (plain text without markdown commentary, emojis,
 			await setCachedStopGuide(cacheKey, JSON.stringify(result));
 			return result;
 		} catch (err) {
-			const msg = String(err?.message || err || "");
+			const msg = err instanceof Error ? err.message : String(err || "");
 			if (msg.includes("GEMINI_TIMEOUT") || msg.toLowerCase().includes("timeout") || msg.toLowerCase().includes("aborted")) aiFailureReason = "Live Gemini AI request timed out.";
 			else if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED")) aiFailureReason = "Live Gemini AI quota is temporarily exhausted (429).";
 			else if (msg.includes("503") || msg.includes("UNAVAILABLE")) aiFailureReason = "Live Gemini AI service is experiencing high demand (503).";
@@ -3545,17 +3546,7 @@ function toAiStudioSharedOrigin(origin) {
 		return null;
 	}
 }
-// server/app.ts
-var app = express();
-app.use(express.json({ limit: "1mb" }));
-app.use("/api", (req, res, next) => {
-	res.setHeader("Cache-Control", "no-store");
-	if (req.path === "/health") {
-		ensureDbReady().then(() => next()).catch(next);
-		return;
-	}
-	ensureDbReady().then(() => next()).catch(next);
-});
+// server/lib/apiHelpers.ts
 var PORT = Number(process.env.PORT) || 3e3;
 var SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
 function isServerlessRuntime() {
@@ -3664,6 +3655,60 @@ function generateJoinCode(name) {
 async function bumpTripVersion(tripId) {
 	await dbExecute(`UPDATE trips SET version = version + 1 WHERE id = ?`, [tripId]);
 }
+async function syncTripEndpointsFromStops(tripId) {
+	const ordered = await dbQueryAll(`SELECT name FROM stops WHERE trip_id = ? ORDER BY position ASC`, [tripId]);
+	if (ordered.length >= 2) await dbExecute(`UPDATE trips SET origin = ?, destination = ? WHERE id = ?`, [
+		ordered[0].name,
+		ordered[ordered.length - 1].name,
+		tripId
+	]);
+	return ordered;
+}
+function sanitizeUpiId(raw) {
+	const cleaned = String(raw ?? "").trim().slice(0, 100);
+	if (!cleaned) return "";
+	if (!/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(cleaned)) return null;
+	return cleaned;
+}
+function sanitizeUpiQr(raw) {
+	const cleaned = String(raw ?? "").trim();
+	if (!cleaned) return "";
+	if (cleaned.length > 45e4 || !/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(cleaned)) return null;
+	return cleaned;
+}
+function validateContactFields(raw) {
+	const email = String(raw.email ?? "").trim().slice(0, 120);
+	const phone = String(raw.phone ?? "").trim().slice(0, 40);
+	const upiId = sanitizeUpiId(raw.upiId);
+	const upiQr = sanitizeUpiQr(raw.upiQr);
+	const contactNote = String(raw.contactNote ?? "").trim().slice(0, 140);
+	if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return {
+		ok: false,
+		error: "Enter a valid email address or leave email blank."
+	};
+	if (phone && !/^[0-9+\-().\s]{6,30}$/.test(phone)) return {
+		ok: false,
+		error: "Enter a valid phone number or leave phone blank."
+	};
+	if (upiId === null) return {
+		ok: false,
+		error: "Enter a valid UPI ID (e.g. name@bank) or leave it blank."
+	};
+	if (upiQr === null) return {
+		ok: false,
+		error: "UPI QR must be a valid PNG, JPEG, or WebP image under 300 KB."
+	};
+	return {
+		ok: true,
+		fields: {
+			email,
+			phone,
+			upiId,
+			upiQr,
+			contactNote
+		}
+	};
+}
 function getLanOrigins(port) {
 	if (process.env.K_SERVICE || isServerlessRuntime()) return [];
 	const interfaces = os.networkInterfaces();
@@ -3720,13 +3765,15 @@ async function isAiStudioSharedLive(sharedOrigin) {
 		return false;
 	}
 }
-app.get("/api/health", (_req, res) => {
+// server/routes/trips.ts
+var tripsRouter = Router();
+tripsRouter.get("/api/health", (_req, res) => {
 	res.json({
 		status: "ok",
 		storage: getStorageMode()
 	});
 });
-app.get("/api/invite-config", asyncHandler(async (req, res) => {
+tripsRouter.get("/api/invite-config", asyncHandler(async (req, res) => {
 	const vercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || "";
 	const vercelOrigin = vercelHost ? normalizeBaseOrigin(vercelHost.startsWith("http://") || vercelHost.startsWith("https://") ? vercelHost : `https://${vercelHost}`) : null;
 	const envPublicOrigin = normalizeBaseOrigin(process.env.PUBLIC_URL || process.env.SHARED_APP_URL || "");
@@ -3789,11 +3836,29 @@ app.get("/api/invite-config", asyncHandler(async (req, res) => {
 	};
 	res.json(payload);
 }));
-app.get("/api/trips", asyncHandler(async (_req, res) => {
+tripsRouter.get("/api/destination-image", asyncHandler(async (req, res) => {
+	const destination = String(req.query?.destination || "").trim().slice(0, 120);
+	if (!destination) {
+		res.status(400).json({ error: "Destination query parameter is required." });
+		return;
+	}
+	try {
+		const info = await resolveDestinationImage(destination);
+		res.json(info);
+	} catch {
+		res.json({
+			destination,
+			imageUrl: "",
+			altText: `${destination} travel destination`,
+			source: "fallback"
+		});
+	}
+}));
+tripsRouter.get("/api/trips", asyncHandler(async (_req, res) => {
 	const summaries = await listTripSummaries();
 	res.json({ trips: summaries });
 }));
-app.get("/api/trips/stream", (req, res) => {
+tripsRouter.get("/api/trips/stream", (req, res) => {
 	if (isServerlessRuntime()) {
 		res.status(204).end();
 		return;
@@ -3813,19 +3878,7 @@ app.get("/api/trips/stream", (req, res) => {
 		hubSseClients.delete(res);
 	});
 });
-function sanitizeUpiId(raw) {
-	const cleaned = String(raw ?? "").trim().slice(0, 100);
-	if (!cleaned) return "";
-	if (!/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(cleaned)) return null;
-	return cleaned;
-}
-function sanitizeUpiQr(raw) {
-	const cleaned = String(raw ?? "").trim();
-	if (!cleaned) return "";
-	if (cleaned.length > 45e4 || !/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(cleaned)) return null;
-	return cleaned;
-}
-app.post("/api/trips", asyncHandler(async (req, res) => {
+tripsRouter.post("/api/trips", asyncHandler(async (req, res) => {
 	const body = req.body || {};
 	const name = String(body.name || "").trim();
 	const origin = String(body.origin || "").trim();
@@ -3834,26 +3887,16 @@ app.post("/api/trips", asyncHandler(async (req, res) => {
 	const endDate = String(body.endDate || "").trim();
 	const currency = String(body.currency || "INR").trim().toUpperCase();
 	const creatorName = String(body.creatorName || "").trim();
-	const creatorEmail = String(body.creatorEmail || "").trim().slice(0, 120);
-	const creatorPhone = String(body.creatorPhone || "").trim().slice(0, 40);
-	const creatorUpiId = sanitizeUpiId(body.creatorUpiId);
-	const creatorUpiQr = sanitizeUpiQr(body.creatorUpiQr);
-	const creatorContactNote = String(body.creatorContactNote || "").trim().slice(0, 140);
 	const initialTravelMode = VALID_TRAVEL_MODES.has(body.initialTravelMode) ? body.initialTravelMode : "train";
-	if (creatorEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(creatorEmail)) {
-		res.status(400).json({ error: "Enter a valid email address or leave email blank." });
-		return;
-	}
-	if (creatorPhone && !/^[0-9+\-().\s]{6,30}$/.test(creatorPhone)) {
-		res.status(400).json({ error: "Enter a valid phone number or leave phone blank." });
-		return;
-	}
-	if (creatorUpiId === null) {
-		res.status(400).json({ error: "Enter a valid UPI ID (e.g. name@bank) or leave it blank." });
-		return;
-	}
-	if (creatorUpiQr === null) {
-		res.status(400).json({ error: "UPI QR must be a valid PNG, JPEG, or WebP image under 300 KB." });
+	const contactCheck = validateContactFields({
+		email: body.creatorEmail,
+		phone: body.creatorPhone,
+		upiId: body.creatorUpiId,
+		upiQr: body.creatorUpiQr,
+		contactNote: body.creatorContactNote
+	});
+	if (!contactCheck.ok) {
+		res.status(400).json({ error: contactCheck.error });
 		return;
 	}
 	if (!name || !origin || !destination || !startDate || !endDate || !creatorName) {
@@ -3877,6 +3920,7 @@ app.post("/api/trips", asyncHandler(async (req, res) => {
 	const tripId = newId("trip");
 	const adminId = newId("mem");
 	const joinedAt = `${startDate}T08:00`;
+	const { email, phone, upiId, upiQr, contactNote } = contactCheck.fields;
 	await runInTransaction(async () => {
 		await dbExecute(`INSERT INTO trips (id, join_code, name, origin, destination, start_date, end_date, currency, status, version, created_at, closed_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, NULL)`, [
@@ -3896,11 +3940,11 @@ app.post("/api/trips", asyncHandler(async (req, res) => {
 			tripId,
 			creatorName,
 			joinedAt,
-			creatorEmail,
-			creatorPhone,
-			creatorUpiId,
-			creatorUpiQr,
-			creatorContactNote
+			email,
+			phone,
+			upiId,
+			upiQr,
+			contactNote
 		]);
 		await dbExecute(`INSERT INTO stops (id, trip_id, position, name, stop_type, arrival_at, departure_at, duration_label, notes, travel_mode_to_next)
          VALUES (?, ?, 0, ?, 'origin', NULL, ?, 'Departure', '', ?)`, [
@@ -3930,7 +3974,7 @@ app.post("/api/trips", asyncHandler(async (req, res) => {
 		token
 	});
 }));
-app.get("/api/trips/:idOrCode/version", asyncHandler(async (req, res) => {
+tripsRouter.get("/api/trips/:idOrCode/version", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -3938,7 +3982,7 @@ app.get("/api/trips/:idOrCode/version", asyncHandler(async (req, res) => {
 	}
 	res.json({ version: trip.version });
 }));
-app.get("/api/trips/:idOrCode", asyncHandler(async (req, res) => {
+tripsRouter.get("/api/trips/:idOrCode", asyncHandler(async (req, res) => {
 	const data = await getFullTripData(req.params.idOrCode);
 	if (!data) {
 		const storage = getStorageMode();
@@ -3947,7 +3991,7 @@ app.get("/api/trips/:idOrCode", asyncHandler(async (req, res) => {
 	}
 	res.json({ data });
 }));
-app.get("/api/trips/:idOrCode/stream", asyncHandler(async (req, res) => {
+tripsRouter.get("/api/trips/:idOrCode/stream", asyncHandler(async (req, res) => {
 	if (isServerlessRuntime()) {
 		res.status(204).end();
 		return;
@@ -3977,7 +4021,7 @@ app.get("/api/trips/:idOrCode/stream", asyncHandler(async (req, res) => {
 		set.delete(res);
 	});
 }));
-app.post("/api/trips/:idOrCode/session", asyncHandler(async (req, res) => {
+tripsRouter.post("/api/trips/:idOrCode/session", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -3994,7 +4038,7 @@ app.post("/api/trips/:idOrCode/session", asyncHandler(async (req, res) => {
 		token
 	});
 }));
-app.post("/api/trips/:idOrCode/join", asyncHandler(async (req, res) => {
+tripsRouter.post("/api/trips/:idOrCode/join", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "No trip matches that join code." });
@@ -4005,7 +4049,7 @@ app.post("/api/trips/:idOrCode/join", asyncHandler(async (req, res) => {
 		res.status(400).json({ error: "Please enter your name to join the trip." });
 		return;
 	}
-	const email = String(req.body?.email || "").trim().slice(0, 120);
+	const rawEmail = String(req.body?.email || "").trim().slice(0, 120);
 	const existingByName = await dbQueryOne(`SELECT id, name, role, status, joined_at FROM members WHERE trip_id = ? AND LOWER(name) = LOWER(?)`, [trip.id, name]);
 	if (existingByName) {
 		res.status(409).json({
@@ -4020,8 +4064,8 @@ app.post("/api/trips/:idOrCode/join", asyncHandler(async (req, res) => {
 		});
 		return;
 	}
-	if (email) {
-		const existingByEmail = await dbQueryOne(`SELECT id, name, role, status FROM members WHERE trip_id = ? AND email != '' AND LOWER(email) = LOWER(?)`, [trip.id, email]);
+	if (rawEmail) {
+		const existingByEmail = await dbQueryOne(`SELECT id, name, role, status FROM members WHERE trip_id = ? AND email != '' AND LOWER(email) = LOWER(?)`, [trip.id, rawEmail]);
 		if (existingByEmail) {
 			res.status(409).json({
 				duplicate: true,
@@ -4047,27 +4091,19 @@ app.post("/api/trips/:idOrCode/join", asyncHandler(async (req, res) => {
 		return;
 	}
 	const joinedAt = joinedAtRaw ? normalizeDateTimeInput(joinedAtRaw, "09:00") || nowLocal : nowLocal;
-	const phone = String(req.body?.phone || "").trim().slice(0, 40);
-	const upiId = sanitizeUpiId(req.body?.upiId);
-	const upiQr = sanitizeUpiQr(req.body?.upiQr);
-	const contactNote = String(req.body?.contactNote || "").trim().slice(0, 140);
-	if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-		res.status(400).json({ error: "Enter a valid email address or leave email blank." });
-		return;
-	}
-	if (phone && !/^[0-9+\-().\s]{6,30}$/.test(phone)) {
-		res.status(400).json({ error: "Enter a valid phone number or leave phone blank." });
-		return;
-	}
-	if (upiId === null) {
-		res.status(400).json({ error: "Enter a valid UPI ID (e.g. name@bank) or leave it blank." });
-		return;
-	}
-	if (upiQr === null) {
-		res.status(400).json({ error: "UPI QR must be a valid PNG, JPEG, or WebP image under 300 KB." });
+	const contactCheck = validateContactFields({
+		email: rawEmail,
+		phone: req.body?.phone,
+		upiId: req.body?.upiId,
+		upiQr: req.body?.upiQr,
+		contactNote: req.body?.contactNote
+	});
+	if (!contactCheck.ok) {
+		res.status(400).json({ error: contactCheck.error });
 		return;
 	}
 	const memberId = newId("mem");
+	const { email, phone, upiId, upiQr, contactNote } = contactCheck.fields;
 	await runInTransaction(async () => {
 		await dbExecute(`INSERT INTO members (id, trip_id, name, role, status, joined_at, left_at, email, phone, upi_id, upi_qr, contact_note)
          VALUES (?, ?, ?, 'member', 'active', ?, NULL, ?, ?, ?, ?, ?)`, [
@@ -4094,7 +4130,71 @@ app.post("/api/trips/:idOrCode/join", asyncHandler(async (req, res) => {
 		reconnected: false
 	});
 }));
-app.patch("/api/trips/:idOrCode/members/:memberId", asyncHandler(async (req, res) => {
+tripsRouter.patch("/api/trips/:idOrCode", asyncHandler(async (req, res) => {
+	const trip = await getTripByIdOrCode(req.params.idOrCode);
+	if (!trip) {
+		res.status(404).json({ error: "Trip not found." });
+		return;
+	}
+	const actor = await getAuthenticatedActor(req, trip.id);
+	if (!actor || actor.role !== "admin") {
+		res.status(403).json({ error: "Only a Trip Admin can modify trip settings or close the trip." });
+		return;
+	}
+	if (typeof req.body?.expectedVersion === "number" && req.body.expectedVersion !== trip.version) {
+		res.status(409).json({
+			error: "Trip was updated by another member. Synced latest state.",
+			data: await getFullTripData(trip.id)
+		});
+		return;
+	}
+	const nextStatus = req.body?.status;
+	const nextName = req.body?.name !== void 0 ? String(req.body.name).trim() : trip.name;
+	const nextCurrency = req.body?.currency ? String(req.body.currency).trim().toUpperCase() : trip.currency;
+	const nextStart = req.body?.startDate ? String(req.body.startDate).trim() : trip.startDate;
+	const nextEnd = req.body?.endDate ? String(req.body.endDate).trim() : trip.endDate;
+	if (nextStatus && nextStatus !== "active" && nextStatus !== "closed") {
+		res.status(400).json({ error: "Trip status must be active or closed." });
+		return;
+	}
+	if (!nextName) {
+		res.status(400).json({ error: "Trip name cannot be empty." });
+		return;
+	}
+	if (!isValidCurrencyCode(nextCurrency)) {
+		res.status(400).json({ error: "Currency must be a valid 3-letter ISO currency code." });
+		return;
+	}
+	if (!isValidCalendarDate(nextStart) || !isValidCalendarDate(nextEnd)) {
+		res.status(400).json({ error: "Start and end dates must be real calendar dates in YYYY-MM-DD format." });
+		return;
+	}
+	if (nextEnd < nextStart) {
+		res.status(400).json({ error: "End date cannot be earlier than start date." });
+		return;
+	}
+	await runInTransaction(async () => {
+		const status = nextStatus || trip.status;
+		const closedAt = status === "closed" ? trip.closedAt || (/* @__PURE__ */ new Date()).toISOString() : null;
+		await dbExecute(`UPDATE trips SET name = ?, currency = ?, start_date = ?, end_date = ?, status = ?, closed_at = ?, version = version + 1 WHERE id = ?`, [
+			nextName,
+			nextCurrency,
+			nextStart,
+			nextEnd,
+			status,
+			closedAt,
+			trip.id
+		]);
+		const action = nextStatus && nextStatus !== trip.status ? status === "closed" ? "Trip closed" : "Trip reopened" : "Trip updated";
+		await logAudit(trip.id, actor.name, action, `${nextName} (${status})`);
+	});
+	const data = await getFullTripData(trip.id);
+	await broadcastTripUpdate(trip.id, "trip_updated", actor.name);
+	res.json({ data });
+}));
+// server/routes/members.ts
+var membersRouter = Router();
+membersRouter.patch("/api/trips/:idOrCode/members/:memberId", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -4251,7 +4351,7 @@ app.patch("/api/trips/:idOrCode/members/:memberId", asyncHandler(async (req, res
 		notice
 	});
 }));
-app.patch("/api/trips/:idOrCode/members/:memberId/contact", asyncHandler(async (req, res) => {
+membersRouter.patch("/api/trips/:idOrCode/members/:memberId/contact", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -4271,27 +4371,18 @@ app.patch("/api/trips/:idOrCode/members/:memberId/contact", asyncHandler(async (
 		res.status(403).json({ error: "You can only edit your own contact info unless you are a Trip Admin." });
 		return;
 	}
-	const email = String(req.body?.email ?? "").trim().slice(0, 120);
-	const phone = String(req.body?.phone ?? "").trim().slice(0, 40);
-	const upiId = sanitizeUpiId(req.body?.upiId);
-	const upiQr = sanitizeUpiQr(req.body?.upiQr);
-	const contactNote = String(req.body?.contactNote ?? "").trim().slice(0, 140);
-	if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-		res.status(400).json({ error: "Enter a valid email address or leave it blank." });
+	const contactCheck = validateContactFields({
+		email: req.body?.email,
+		phone: req.body?.phone,
+		upiId: req.body?.upiId,
+		upiQr: req.body?.upiQr,
+		contactNote: req.body?.contactNote
+	});
+	if (!contactCheck.ok) {
+		res.status(400).json({ error: contactCheck.error });
 		return;
 	}
-	if (phone && !/^[0-9+\-().\s]{6,30}$/.test(phone)) {
-		res.status(400).json({ error: "Enter a valid phone number (6 to 30 digits/symbols) or leave blank." });
-		return;
-	}
-	if (upiId === null) {
-		res.status(400).json({ error: "Enter a valid UPI ID (e.g. name@bank) or leave it blank." });
-		return;
-	}
-	if (upiQr === null) {
-		res.status(400).json({ error: "UPI QR must be a valid PNG, JPEG, or WebP image under 300 KB." });
-		return;
-	}
+	const { email, phone, upiId, upiQr, contactNote } = contactCheck.fields;
 	await runInTransaction(async () => {
 		await dbExecute(`UPDATE members SET email = ?, phone = ?, upi_id = ?, upi_qr = ?, contact_note = ? WHERE id = ? AND trip_id = ?`, [
 			email,
@@ -4309,7 +4400,7 @@ app.patch("/api/trips/:idOrCode/members/:memberId/contact", asyncHandler(async (
 	await broadcastTripUpdate(trip.id, "member_contact_updated", actor.name);
 	res.json({ data });
 }));
-app.post("/api/trips/:idOrCode/messages", asyncHandler(async (req, res) => {
+membersRouter.post("/api/trips/:idOrCode/messages", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -4356,7 +4447,7 @@ app.post("/api/trips/:idOrCode/messages", asyncHandler(async (req, res) => {
 	await broadcastTripUpdate(trip.id, "message_posted", actor.name);
 	res.status(201).json({ data });
 }));
-app.post("/api/trips/:idOrCode/polls", asyncHandler(async (req, res) => {
+membersRouter.post("/api/trips/:idOrCode/polls", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -4430,7 +4521,7 @@ app.post("/api/trips/:idOrCode/polls", asyncHandler(async (req, res) => {
 		pollId
 	});
 }));
-app.post("/api/trips/:idOrCode/polls/:pollId/vote", asyncHandler(async (req, res) => {
+membersRouter.post("/api/trips/:idOrCode/polls/:pollId/vote", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -4495,7 +4586,7 @@ app.post("/api/trips/:idOrCode/polls/:pollId/vote", asyncHandler(async (req, res
 	await broadcastTripUpdate(trip.id, "poll_voted", actor.name);
 	res.json({ data });
 }));
-app.patch("/api/trips/:idOrCode/polls/:pollId", asyncHandler(async (req, res) => {
+membersRouter.patch("/api/trips/:idOrCode/polls/:pollId", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -4533,7 +4624,7 @@ app.patch("/api/trips/:idOrCode/polls/:pollId", asyncHandler(async (req, res) =>
 	await broadcastTripUpdate(trip.id, "poll_updated", actor.name);
 	res.json({ data });
 }));
-app.delete("/api/trips/:idOrCode/polls/:pollId", asyncHandler(async (req, res) => {
+membersRouter.delete("/api/trips/:idOrCode/polls/:pollId", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -4566,69 +4657,9 @@ app.delete("/api/trips/:idOrCode/polls/:pollId", asyncHandler(async (req, res) =
 	await broadcastTripUpdate(trip.id, "poll_deleted", actor.name);
 	res.json({ data });
 }));
-app.patch("/api/trips/:idOrCode", asyncHandler(async (req, res) => {
-	const trip = await getTripByIdOrCode(req.params.idOrCode);
-	if (!trip) {
-		res.status(404).json({ error: "Trip not found." });
-		return;
-	}
-	const actor = await getAuthenticatedActor(req, trip.id);
-	if (!actor || actor.role !== "admin") {
-		res.status(403).json({ error: "Only a Trip Admin can modify trip settings or close the trip." });
-		return;
-	}
-	if (typeof req.body?.expectedVersion === "number" && req.body.expectedVersion !== trip.version) {
-		res.status(409).json({
-			error: "Trip was updated by another member. Synced latest state.",
-			data: await getFullTripData(trip.id)
-		});
-		return;
-	}
-	const nextStatus = req.body?.status;
-	const nextName = req.body?.name !== void 0 ? String(req.body.name).trim() : trip.name;
-	const nextCurrency = req.body?.currency ? String(req.body.currency).trim().toUpperCase() : trip.currency;
-	const nextStart = req.body?.startDate ? String(req.body.startDate).trim() : trip.startDate;
-	const nextEnd = req.body?.endDate ? String(req.body.endDate).trim() : trip.endDate;
-	if (nextStatus && nextStatus !== "active" && nextStatus !== "closed") {
-		res.status(400).json({ error: "Trip status must be active or closed." });
-		return;
-	}
-	if (!nextName) {
-		res.status(400).json({ error: "Trip name cannot be empty." });
-		return;
-	}
-	if (!isValidCurrencyCode(nextCurrency)) {
-		res.status(400).json({ error: "Currency must be a valid 3-letter ISO currency code." });
-		return;
-	}
-	if (!isValidCalendarDate(nextStart) || !isValidCalendarDate(nextEnd)) {
-		res.status(400).json({ error: "Start and end dates must be real calendar dates in YYYY-MM-DD format." });
-		return;
-	}
-	if (nextEnd < nextStart) {
-		res.status(400).json({ error: "End date cannot be earlier than start date." });
-		return;
-	}
-	await runInTransaction(async () => {
-		const status = nextStatus || trip.status;
-		const closedAt = status === "closed" ? trip.closedAt || (/* @__PURE__ */ new Date()).toISOString() : null;
-		await dbExecute(`UPDATE trips SET name = ?, currency = ?, start_date = ?, end_date = ?, status = ?, closed_at = ?, version = version + 1 WHERE id = ?`, [
-			nextName,
-			nextCurrency,
-			nextStart,
-			nextEnd,
-			status,
-			closedAt,
-			trip.id
-		]);
-		const action = nextStatus && nextStatus !== trip.status ? status === "closed" ? "Trip closed" : "Trip reopened" : "Trip updated";
-		await logAudit(trip.id, actor.name, action, `${nextName} (${status})`);
-	});
-	const data = await getFullTripData(trip.id);
-	await broadcastTripUpdate(trip.id, "trip_updated", actor.name);
-	res.json({ data });
-}));
-app.post("/api/trips/:idOrCode/stops", asyncHandler(async (req, res) => {
+// server/routes/stops.ts
+var stopsRouter = Router();
+stopsRouter.post("/api/trips/:idOrCode/stops", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -4695,12 +4726,7 @@ app.post("/api/trips/:idOrCode/stops", asyncHandler(async (req, res) => {
 			isAppendingAtEnd ? null : travelModeToNext
 		]);
 		await normalizeStopPositions(trip.id);
-		const ordered = await dbQueryAll(`SELECT name FROM stops WHERE trip_id = ? ORDER BY position ASC`, [trip.id]);
-		if (ordered.length >= 2) await dbExecute(`UPDATE trips SET origin = ?, destination = ? WHERE id = ?`, [
-			ordered[0].name,
-			ordered[ordered.length - 1].name,
-			trip.id
-		]);
+		await syncTripEndpointsFromStops(trip.id);
 		await bumpTripVersion(trip.id);
 		await logAudit(trip.id, actor.name, "Stop added", `Added ${name} at position ${targetPos + 1}`);
 	});
@@ -4708,7 +4734,7 @@ app.post("/api/trips/:idOrCode/stops", asyncHandler(async (req, res) => {
 	await broadcastTripUpdate(trip.id, "stop_added", actor.name);
 	res.status(201).json({ data });
 }));
-app.patch("/api/trips/:idOrCode/stops/:stopId", asyncHandler(async (req, res) => {
+stopsRouter.patch("/api/trips/:idOrCode/stops/:stopId", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -4782,12 +4808,7 @@ app.patch("/api/trips/:idOrCode/stops/:stopId", asyncHandler(async (req, res) =>
 			String(stop.id)
 		]);
 		await normalizeStopPositions(trip.id);
-		const ordered = await dbQueryAll(`SELECT name FROM stops WHERE trip_id = ? ORDER BY position ASC`, [trip.id]);
-		if (ordered.length >= 2) await dbExecute(`UPDATE trips SET origin = ?, destination = ? WHERE id = ?`, [
-			ordered[0].name,
-			ordered[ordered.length - 1].name,
-			trip.id
-		]);
+		await syncTripEndpointsFromStops(trip.id);
 		await bumpTripVersion(trip.id);
 		await logAudit(trip.id, actor.name, "Stop updated", req.body?.travelModeToNext ? `Updated ${nextName} leg mode to ${req.body.travelModeToNext}` : `Updated ${nextName} details`);
 	});
@@ -4795,7 +4816,7 @@ app.patch("/api/trips/:idOrCode/stops/:stopId", asyncHandler(async (req, res) =>
 	await broadcastTripUpdate(trip.id, "stop_updated", actor.name);
 	res.json({ data });
 }));
-app.post("/api/trips/:idOrCode/stops/reorder", asyncHandler(async (req, res) => {
+stopsRouter.post("/api/trips/:idOrCode/stops/reorder", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -4830,12 +4851,7 @@ app.post("/api/trips/:idOrCode/stops/reorder", asyncHandler(async (req, res) => 
 			trip.id
 		]);
 		await normalizeStopPositions(trip.id);
-		const ordered = await dbQueryAll(`SELECT name FROM stops WHERE trip_id = ? ORDER BY position ASC`, [trip.id]);
-		if (ordered.length >= 2) await dbExecute(`UPDATE trips SET origin = ?, destination = ? WHERE id = ?`, [
-			ordered[0].name,
-			ordered[ordered.length - 1].name,
-			trip.id
-		]);
+		const ordered = await syncTripEndpointsFromStops(trip.id);
 		await bumpTripVersion(trip.id);
 		await logAudit(trip.id, actor.name, "Route reordered", ordered.map((s) => s.name).join(" -> "));
 	});
@@ -4843,7 +4859,7 @@ app.post("/api/trips/:idOrCode/stops/reorder", asyncHandler(async (req, res) => 
 	await broadcastTripUpdate(trip.id, "route_reordered", actor.name);
 	res.json({ data });
 }));
-app.delete("/api/trips/:idOrCode/stops/:stopId", asyncHandler(async (req, res) => {
+stopsRouter.delete("/api/trips/:idOrCode/stops/:stopId", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -4881,12 +4897,7 @@ app.delete("/api/trips/:idOrCode/stops/:stopId", asyncHandler(async (req, res) =
 	await runInTransaction(async () => {
 		await dbExecute(`DELETE FROM stops WHERE id = ?`, [target.id]);
 		await normalizeStopPositions(trip.id);
-		const ordered = await dbQueryAll(`SELECT name FROM stops WHERE trip_id = ? ORDER BY position ASC`, [trip.id]);
-		if (ordered.length >= 2) await dbExecute(`UPDATE trips SET origin = ?, destination = ? WHERE id = ?`, [
-			ordered[0].name,
-			ordered[ordered.length - 1].name,
-			trip.id
-		]);
+		await syncTripEndpointsFromStops(trip.id);
 		await bumpTripVersion(trip.id);
 		await logAudit(trip.id, actor.name, "Stop removed", `Removed ${target.name} from route`);
 	});
@@ -4894,6 +4905,42 @@ app.delete("/api/trips/:idOrCode/stops/:stopId", asyncHandler(async (req, res) =
 	await broadcastTripUpdate(trip.id, "stop_removed", actor.name);
 	res.json({ data });
 }));
+stopsRouter.post("/api/trips/:idOrCode/stops/:stopId/suggestions", asyncHandler(async (req, res) => {
+	const trip = await getTripByIdOrCode(req.params.idOrCode);
+	if (!trip) {
+		res.status(404).json({ error: "Trip not found." });
+		return;
+	}
+	const stops = await dbQueryAll(`SELECT id, position, name, travel_mode_to_next FROM stops WHERE trip_id = ? ORDER BY position ASC`, [trip.id]);
+	const idx = stops.findIndex((s) => s.id === req.params.stopId);
+	if (idx === -1) {
+		res.status(404).json({ error: "Stop not found." });
+		return;
+	}
+	const targetStop = stops[idx];
+	const prevStop = idx > 0 ? stops[idx - 1] : null;
+	const forceRefresh = Boolean(req.body?.forceRefresh) || req.query?.refresh === "1";
+	try {
+		const suggestion = await generateStopGuide({
+			stopName: targetStop.name,
+			tripDestination: trip.destination,
+			tripOrigin: trip.origin,
+			tripName: trip.name,
+			prevStopName: prevStop?.name || null,
+			travelModeToNext: prevStop?.travel_mode_to_next || null,
+			forceRefresh
+		});
+		res.json({ suggestion });
+	} catch (err) {
+		if (err instanceof GuideGenerationError) {
+			res.status(err.status).json({ error: err.message });
+			return;
+		}
+		res.status(503).json({ error: `Could not load verified Places & Food Tips for "${targetStop.name}" right now.` });
+	}
+}));
+// server/routes/expenses.ts
+var expensesRouter = Router();
 async function validateAndComputeSplits(params) {
 	const { tripId, amountMinor, expenseDate, splitType, participantIds, exactSplits, overrideMemberIds, actorRole } = params;
 	const fullTrip = await getFullTripData(tripId);
@@ -4981,7 +5028,7 @@ async function validateAndComputeSplits(params) {
 		overrides: verifiedOverrides
 	};
 }
-app.post("/api/trips/:idOrCode/expenses", asyncHandler(async (req, res) => {
+expensesRouter.post("/api/trips/:idOrCode/expenses", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -5116,7 +5163,7 @@ app.post("/api/trips/:idOrCode/expenses", asyncHandler(async (req, res) => {
 	await broadcastTripUpdate(trip.id, "expense_added", actor.name);
 	res.status(201).json({ data });
 }));
-app.patch("/api/trips/:idOrCode/expenses/:expenseId", asyncHandler(async (req, res) => {
+expensesRouter.patch("/api/trips/:idOrCode/expenses/:expenseId", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -5222,7 +5269,7 @@ app.patch("/api/trips/:idOrCode/expenses/:expenseId", asyncHandler(async (req, r
 	await broadcastTripUpdate(trip.id, "expense_updated", actor.name);
 	res.json({ data });
 }));
-app.delete("/api/trips/:idOrCode/expenses/:expenseId", asyncHandler(async (req, res) => {
+expensesRouter.delete("/api/trips/:idOrCode/expenses/:expenseId", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -5262,7 +5309,9 @@ app.delete("/api/trips/:idOrCode/expenses/:expenseId", asyncHandler(async (req, 
 	await broadcastTripUpdate(trip.id, "expense_deleted", actor.name);
 	res.json({ data });
 }));
-app.post("/api/trips/:idOrCode/settlements/toggle", asyncHandler(async (req, res) => {
+// server/routes/settlements.ts
+var settlementsRouter = Router();
+settlementsRouter.post("/api/trips/:idOrCode/settlements/toggle", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -5315,7 +5364,7 @@ app.post("/api/trips/:idOrCode/settlements/toggle", asyncHandler(async (req, res
 	if (changed) await broadcastTripUpdate(trip.id, "settlement_toggled", actor.name);
 	res.json({ data });
 }));
-app.get("/api/trips/:idOrCode/notifications", asyncHandler(async (req, res) => {
+settlementsRouter.get("/api/trips/:idOrCode/notifications", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -5333,7 +5382,7 @@ app.get("/api/trips/:idOrCode/notifications", asyncHandler(async (req, res) => {
 		unreadCount
 	});
 }));
-app.post("/api/notifications/inbox", asyncHandler(async (req, res) => {
+settlementsRouter.post("/api/notifications/inbox", asyncHandler(async (req, res) => {
 	const rawSessions = Array.isArray(req.body?.sessions) ? req.body.sessions.slice(0, 50) : [];
 	const seenKeys = /* @__PURE__ */ new Set();
 	const combined = [];
@@ -5356,7 +5405,7 @@ app.post("/api/notifications/inbox", asyncHandler(async (req, res) => {
 		unreadCount
 	});
 }));
-app.post("/api/trips/:idOrCode/notifications", asyncHandler(async (req, res) => {
+settlementsRouter.post("/api/trips/:idOrCode/notifications", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -5454,7 +5503,7 @@ app.post("/api/trips/:idOrCode/notifications", asyncHandler(async (req, res) => 
 		data
 	});
 }));
-app.patch("/api/trips/:idOrCode/notifications/read-all", asyncHandler(async (req, res) => {
+settlementsRouter.patch("/api/trips/:idOrCode/notifications/read-all", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -5476,7 +5525,7 @@ app.patch("/api/trips/:idOrCode/notifications/read-all", asyncHandler(async (req
 		unreadCount: 0
 	});
 }));
-app.patch("/api/trips/:idOrCode/notifications/:notificationId/read", asyncHandler(async (req, res) => {
+settlementsRouter.patch("/api/trips/:idOrCode/notifications/:notificationId/read", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
 		res.status(404).json({ error: "Trip not found." });
@@ -5513,58 +5562,18 @@ app.patch("/api/trips/:idOrCode/notifications/:notificationId/read", asyncHandle
 		unreadCount
 	});
 }));
-app.get("/api/destination-image", asyncHandler(async (req, res) => {
-	const destination = String(req.query?.destination || "").trim().slice(0, 120);
-	if (!destination) {
-		res.status(400).json({ error: "Destination query parameter is required." });
-		return;
-	}
-	try {
-		const info = await resolveDestinationImage(destination);
-		res.json(info);
-	} catch {
-		res.json({
-			destination,
-			imageUrl: "",
-			altText: `${destination} travel destination`,
-			source: "fallback"
-		});
-	}
-}));
-app.post("/api/trips/:idOrCode/stops/:stopId/suggestions", asyncHandler(async (req, res) => {
-	const trip = await getTripByIdOrCode(req.params.idOrCode);
-	if (!trip) {
-		res.status(404).json({ error: "Trip not found." });
-		return;
-	}
-	const stops = await dbQueryAll(`SELECT id, position, name, travel_mode_to_next FROM stops WHERE trip_id = ? ORDER BY position ASC`, [trip.id]);
-	const idx = stops.findIndex((s) => s.id === req.params.stopId);
-	if (idx === -1) {
-		res.status(404).json({ error: "Stop not found." });
-		return;
-	}
-	const targetStop = stops[idx];
-	const prevStop = idx > 0 ? stops[idx - 1] : null;
-	const forceRefresh = Boolean(req.body?.forceRefresh) || req.query?.refresh === "1";
-	try {
-		const suggestion = await generateStopGuide({
-			stopName: targetStop.name,
-			tripDestination: trip.destination,
-			tripOrigin: trip.origin,
-			tripName: trip.name,
-			prevStopName: prevStop?.name || null,
-			travelModeToNext: prevStop?.travel_mode_to_next || null,
-			forceRefresh
-		});
-		res.json({ suggestion });
-	} catch (err) {
-		if (err instanceof GuideGenerationError) {
-			res.status(err.status).json({ error: err.message });
-			return;
-		}
-		res.status(503).json({ error: `Could not load verified Places & Food Tips for "${targetStop.name}" right now.` });
-	}
-}));
+// server/app.ts
+var app = express();
+app.use(express.json({ limit: "1mb" }));
+app.use("/api", (_req, res, next) => {
+	res.setHeader("Cache-Control", "no-store");
+	ensureDbReady().then(() => next()).catch(next);
+});
+app.use(tripsRouter);
+app.use(membersRouter);
+app.use(stopsRouter);
+app.use(expensesRouter);
+app.use(settlementsRouter);
 app.use((err, _req, res, _next) => {
 	console.error("TripSplit API error:", err);
 	if (res.headersSent) return;

@@ -32,7 +32,6 @@ import {
   CheckIcon,
   CloseIcon,
   EditIcon,
-  PlusIcon,
   ReceiptIcon,
   ScaleIcon,
   SearchIcon,

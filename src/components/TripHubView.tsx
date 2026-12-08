@@ -13,11 +13,10 @@ import {
   getMemberInitials,
   TRAVEL_MODE_LABELS,
 } from '../shared/finance.ts';
-import type { FullTripData, TravelMode, Trip, TripSummary } from '../shared/types.ts';
+import type { TravelMode, Trip, TripSummary } from '../shared/types.ts';
 import {
   ArrowRightIcon,
   CheckCircleIcon,
-  CheckIcon,
   ClockIcon,
   MapRouteIcon,
   PinMarkerIcon,
