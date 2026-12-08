@@ -5,7 +5,7 @@ import {
   setCachedDestinationImage,
   setCachedStopGuide,
 } from './db.ts';
-import { CURATED_DESTINATION_GUIDES } from './data/curatedGuides.ts';
+import { CURATED_DESTINATION_GUIDES } from './guides/curatedGuides.ts';
 import type {
   DestinationImageInfo,
   GroundingSourceLink,

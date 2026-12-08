@@ -1,8 +1,8 @@
 node_modules/
-build/
-dist/
-coverage/
-data/
+/build/
+/dist/
+/coverage/
+/data/
 .DS_Store
 *.log
 .env*

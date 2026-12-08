@@ -1772,7 +1772,7 @@ async function ensureDemoContactsBackfilled() {
 		await seedDemoPollsForTrip("trip_raj_demo");
 	});
 }
-// server/data/curatedGuides.ts
+// server/guides/curatedGuides.ts
 var CURATED_DESTINATION_GUIDES = {
 	jaipur: {
 		estimatedTravelTime: "4.5 to 5.5 hours by train from Delhi",
