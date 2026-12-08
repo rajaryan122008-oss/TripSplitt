@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import express from 'express';
 import {
   dbExecute,
   dbQueryOne,
@@ -44,7 +44,7 @@ import {
   validateContactFields,
 } from '../lib/apiHelpers.ts';
 
-export const tripsRouter = Router();
+export const tripsRouter = express.Router();
 
 // Health check
 tripsRouter.get('/api/health', (_req, res) => {

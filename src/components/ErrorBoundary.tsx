@@ -14,7 +14,7 @@ interface ErrorBoundaryState {
  * from leaving users with a blank white screen.
  */
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
-  override state: ErrorBoundaryState = {
+  state: ErrorBoundaryState = {
     hasError: false,
     errorMessage: '',
   };
@@ -26,7 +26,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     };
   }
 
-  override componentDidCatch(error: Error, info: ErrorInfo) {
+  componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('TripSplit ErrorBoundary caught an error:', error, info.componentStack);
   }
 
@@ -40,7 +40,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     window.location.reload();
   };
 
-  override render() {
+  render() {
     if (!this.state.hasError) {
       return this.props.children;
     }

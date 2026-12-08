@@ -1,5 +1,5 @@
 import "dotenv/config";
-import express, { Router } from "express";
+import express from "express";
 import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -3766,7 +3766,7 @@ async function isAiStudioSharedLive(sharedOrigin) {
 	}
 }
 // server/routes/trips.ts
-var tripsRouter = Router();
+var tripsRouter = express.Router();
 tripsRouter.get("/api/health", (_req, res) => {
 	res.json({
 		status: "ok",
@@ -4193,7 +4193,7 @@ tripsRouter.patch("/api/trips/:idOrCode", asyncHandler(async (req, res) => {
 	res.json({ data });
 }));
 // server/routes/members.ts
-var membersRouter = Router();
+var membersRouter = express.Router();
 membersRouter.patch("/api/trips/:idOrCode/members/:memberId", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
@@ -4658,7 +4658,7 @@ membersRouter.delete("/api/trips/:idOrCode/polls/:pollId", asyncHandler(async (r
 	res.json({ data });
 }));
 // server/routes/stops.ts
-var stopsRouter = Router();
+var stopsRouter = express.Router();
 stopsRouter.post("/api/trips/:idOrCode/stops", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {
@@ -4940,7 +4940,7 @@ stopsRouter.post("/api/trips/:idOrCode/stops/:stopId/suggestions", asyncHandler(
 	}
 }));
 // server/routes/expenses.ts
-var expensesRouter = Router();
+var expensesRouter = express.Router();
 async function validateAndComputeSplits(params) {
 	const { tripId, amountMinor, expenseDate, splitType, participantIds, exactSplits, overrideMemberIds, actorRole } = params;
 	const fullTrip = await getFullTripData(tripId);
@@ -5310,7 +5310,7 @@ expensesRouter.delete("/api/trips/:idOrCode/expenses/:expenseId", asyncHandler(a
 	res.json({ data });
 }));
 // server/routes/settlements.ts
-var settlementsRouter = Router();
+var settlementsRouter = express.Router();
 settlementsRouter.post("/api/trips/:idOrCode/settlements/toggle", asyncHandler(async (req, res) => {
 	const trip = await getTripByIdOrCode(req.params.idOrCode);
 	if (!trip) {

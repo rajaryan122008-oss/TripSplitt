@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import express from 'express';
 import {
   dbExecute,
   dbQueryAll,
@@ -26,7 +26,7 @@ import {
   VALID_TRAVEL_MODES,
 } from '../lib/apiHelpers.ts';
 
-export const stopsRouter = Router();
+export const stopsRouter = express.Router();
 
 // Add a stop (supports inserting at any index, e.g. between two existing stops)
 stopsRouter.post(

@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import express from 'express';
 import {
   dbExecute,
   dbQueryAll,
@@ -25,7 +25,7 @@ import {
   validateContactFields,
 } from '../lib/apiHelpers.ts';
 
-export const membersRouter = Router();
+export const membersRouter = express.Router();
 
 // Admin (or Self for marking Left/Active): Update member status (active/left) or role (admin/member)
 membersRouter.patch(

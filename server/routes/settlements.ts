@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import express from 'express';
 import {
   dbExecute,
   dbQueryOne,
@@ -21,7 +21,7 @@ import {
   verifyMemberToken,
 } from '../lib/apiHelpers.ts';
 
-export const settlementsRouter = Router();
+export const settlementsRouter = express.Router();
 
 // Mark or unmark a settlement transfer as paid
 settlementsRouter.post(

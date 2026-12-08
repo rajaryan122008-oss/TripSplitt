@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import express from 'express';
 import {
   dbExecute,
   dbQueryOne,
@@ -25,7 +25,7 @@ import {
   VALID_CATEGORIES,
 } from '../lib/apiHelpers.ts';
 
-export const expensesRouter = Router();
+export const expensesRouter = express.Router();
 
 // Add or update an expense with deterministic split validation and Admin override enforcement
 async function validateAndComputeSplits(params: {
