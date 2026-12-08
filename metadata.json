@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix TripSplit",
+  "description": "Collaborative multi-stop group trip planner with real-time shared routes, late-joiner aware expense tracking, and deterministic debt-simplified settlement.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
